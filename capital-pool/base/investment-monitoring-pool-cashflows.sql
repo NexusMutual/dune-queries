@@ -24,6 +24,14 @@ cover_txs as (
   where evt_block_time >= (select start_time from params)
 ),
 
+enzyme_redemption_txs as (
+  -- Enzyme vault exit (NXMTY redeemed through the SwapOperator, Dec-18-2026); all ETH legs of these txs net to the ETH received
+  select distinct evt_tx_hash as tx_hash
+  from nexusmutual_ethereum.swapoperator_evt_swapped
+  where evt_block_time >= (select start_time from params)
+    and fromAsset = 0x27f23c710dd3d878fe9393d93465fed1302f2ebd -- NXMTY
+),
+
 claim_payouts as (
   select
     evt_tx_hash as tx_hash,
@@ -86,6 +94,11 @@ classified as (
           0xfc64382c9ce89ba1c21692a68000366a35ff0336, -- NM Foundation hot wallet
           0x963df0066ff8345922df88eebeb1095be4e4e12e  -- NM Foundation Safe
         ) then 'claim_recovery'
+      when er.tx_hash is not null then 'investment_redemption'
+      when t.transfer_type = 'in'
+        and t.symbol = 'USDC'
+        and t.from_address = 0x586b9b2f8010b284a0197f392156f1a7eb5e86e9 -- NM Safe holding off-chain investments (Cover Re / Securitize)
+        then 'offchain_withdrawal'
       when ct.tx_hash is not null and t.transfer_type = 'out' and t.symbol <> 'ETH' then 'claim'
       when ct.tx_hash is not null and t.transfer_type = 'out' and t.symbol = 'ETH' then 'claim_eth_split' -- replaced by claim_tx_eth_split
       when cv.tx_hash is not null then 'premium'
@@ -106,6 +119,7 @@ classified as (
   from pool_transfers t
     left join claim_txs ct on t.tx_hash = ct.tx_hash
     left join cover_txs cv on t.tx_hash = cv.tx_hash
+    left join enzyme_redemption_txs er on t.tx_hash = er.tx_hash
 ),
 
 classified_split as (
@@ -144,6 +158,8 @@ daily_flows as (
     sum(if(category = 'claim_recovery', amount, 0)) as claim_recovery_usdc,
     sum(if(category = 'claim_deposit', amount, 0)) as claim_deposit_eth,
     sum(if(category = 'member_fee', amount, 0)) as member_fee_eth,
+    sum(if(category = 'investment_redemption', amount, 0)) as investment_redemption_eth,
+    sum(if(category = 'offchain_withdrawal', amount, 0)) as offchain_withdrawal_usdc,
     sum(if(category = 'other' and symbol = 'ETH', amount, 0)) as other_eth,
     sum(if(category = 'other' and symbol = 'USDC', amount, 0)) as other_usdc,
     sum(if(category = 'other' and symbol = 'cbBTC', amount, 0)) as other_cbbtc
@@ -162,7 +178,7 @@ capital_pool as (
     lag(avg_usdc_usd_price / avg_eth_usd_price, 1) over (order by block_date) as usdc_eth_rate_prev,
     lag(avg_cbbtc_usd_price / avg_eth_usd_price, 1) over (order by block_date) as cbbtc_eth_rate_prev,
     lag(usdc_total, 1) over (order by block_date) as usdc_total_prev,
-    lag(cover_re_usdc_total, 1) over (order by block_date) as cover_re_usdc_total_prev,
+    lag(offchain_usdc_total, 1) over (order by block_date) as offchain_usdc_total_prev,
     lag(cbbtc_total, 1) over (order by block_date) as cbbtc_total_prev
   from query_4627588 -- Capital Pool - base root
 )
@@ -178,6 +194,8 @@ select
   coalesce(f.claim_recovery_usdc, 0) as claim_recovery_usdc,
   coalesce(f.claim_deposit_eth, 0) as claim_deposit_eth,
   coalesce(f.member_fee_eth, 0) as member_fee_eth,
+  coalesce(f.investment_redemption_eth, 0) as investment_redemption_eth,
+  coalesce(f.offchain_withdrawal_usdc, 0) as offchain_withdrawal_usdc,
   coalesce(f.other_eth, 0) as other_eth,
   coalesce(f.other_usdc, 0) as other_usdc,
   coalesce(f.other_cbbtc, 0) as other_cbbtc,
@@ -189,8 +207,9 @@ select
   coalesce(f.claim_usdc, 0) * cp.usdc_eth_rate as claim_usdc_eth,
   coalesce(f.claim_cbbtc, 0) * cp.cbbtc_eth_rate as claim_cbbtc_eth,
   coalesce(f.claim_recovery_usdc, 0) * cp.usdc_eth_rate as claim_recovery_usdc_eth,
+  coalesce(f.offchain_withdrawal_usdc, 0) * cp.usdc_eth_rate as offchain_withdrawal_usdc_eth,
   cp.usdc_total_prev * (cp.usdc_eth_rate - cp.usdc_eth_rate_prev) as fx_usdc_eth,
-  cp.cover_re_usdc_total_prev * (cp.usdc_eth_rate - cp.usdc_eth_rate_prev) as fx_cover_re_eth,
+  cp.offchain_usdc_total_prev * (cp.usdc_eth_rate - cp.usdc_eth_rate_prev) as fx_offchain_eth,
   cp.cbbtc_total_prev * (cp.cbbtc_eth_rate - cp.cbbtc_eth_rate_prev) as fx_cbbtc_eth
 from capital_pool cp
   left join daily_flows f on cp.block_date = f.block_date

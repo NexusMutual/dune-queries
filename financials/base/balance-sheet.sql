@@ -15,13 +15,15 @@ capital_pool as (
     eth_eth,
     eth_steth,
     eth_reth,
+    eth_weeth,
     eth_nxmty,
     eth_aweth,
     eth_debt_usdc,
     eth_dai,
     eth_usdc,
     eth_cbbtc,
-    eth_cover_re
+    eth_reusde,
+    eth_offchain
   from (
     select
       block_date,
@@ -29,13 +31,15 @@ capital_pool as (
       eth_total as eth_eth,
       steth_total as eth_steth,
       avg_reth_eth_total as eth_reth,
+      avg_weeth_eth_total as eth_weeth,
       nxmty_eth_total as eth_nxmty,
       aave_collateral_weth_total as eth_aweth,
       avg_aave_debt_usdc_eth_total as eth_debt_usdc,
       avg_dai_eth_total as eth_dai,
       avg_usdc_eth_total as eth_usdc,
       avg_cbbtc_eth_total as eth_cbbtc,
-      avg_cover_re_usdc_eth_total as eth_cover_re,
+      avg_reusde_eth_total as eth_reusde,
+      avg_offchain_usdc_eth_total as eth_offchain,
       row_number() over (partition by date_trunc('month', block_date) order by block_date desc) as rn
     from query_4627588 -- Capital Pool - base root
   ) t
@@ -75,25 +79,29 @@ select
   cp.eth_eth,
   cp.eth_steth,
   cp.eth_reth,
+  cp.eth_weeth,
   cp.eth_nxmty + coalesce(kr.eth_kiln_rewards, 0) as eth_nxmty,
   cp.eth_aweth,
   cp.eth_debt_usdc,
   cp.eth_dai,
   cp.eth_usdc,
   cp.eth_cbbtc,
-  cp.eth_cover_re,
+  cp.eth_reusde,
+  cp.eth_offchain,
   (cp.eth_capital_pool + coalesce(kr.eth_kiln_rewards, 0)) * p.eth_usd_price_end as usd_capital_pool,
   (cp.eth_capital_pool_prev + coalesce(kr.eth_kiln_rewards_prev, 0)) * p.eth_usd_price_start as usd_capital_pool_prev,
   cp.eth_eth * p.eth_usd_price_end as usd_eth,
   cp.eth_steth * p.eth_usd_price_end as usd_steth,
   cp.eth_reth * p.eth_usd_price_end as usd_reth,
+  cp.eth_weeth * p.eth_usd_price_end as usd_weeth,
   (cp.eth_nxmty + coalesce(kr.eth_kiln_rewards, 0)) * p.eth_usd_price_end as usd_nxmty,
   cp.eth_aweth * p.eth_usd_price_end as usd_aweth,
   cp.eth_debt_usdc * p.eth_usd_price_end as usd_debt_usdc,
   cp.eth_dai * p.eth_usd_price_end as usd_dai,
   cp.eth_usdc * p.eth_usd_price_end as usd_usdc,
   cp.eth_cbbtc * p.eth_usd_price_end as usd_cbbtc,
-  cp.eth_cover_re * p.eth_usd_price_end as usd_cover_re
+  cp.eth_reusde * p.eth_usd_price_end as usd_reusde,
+  cp.eth_offchain * p.eth_usd_price_end as usd_offchain
 from capital_pool cp
   inner join prices_start_end p on cp.block_month = p.block_month
   left join kiln_rewards kr on cp.block_month = kr.block_month

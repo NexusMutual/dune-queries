@@ -22,7 +22,9 @@ investment_returns as (
     eth_inv_returns,
     eth_steth_return,
     eth_reth_return,
+    eth_weeth_return,
     eth_nxmty_return,
+    eth_reusde_return,
     eth_aave_net_return,
     eth_aweth_return,
     eth_debt_usdc_return,
@@ -31,7 +33,9 @@ investment_returns as (
     usd_inv_returns,
     usd_steth_return,
     usd_reth_return,
+    usd_weeth_return,
     usd_nxmty_return,
+    usd_reusde_return,
     usd_aave_net_return,
     usd_aweth_return,
     usd_debt_usdc_return,
@@ -74,7 +78,9 @@ fin_combined as (
     ir.eth_inv_returns,
     ir.eth_steth_return,
     ir.eth_reth_return,
+    ir.eth_weeth_return,
     ir.eth_nxmty_return,
+    ir.eth_reusde_return,
     ir.eth_aave_net_return,
     ir.eth_aweth_return,
     ir.eth_debt_usdc_return,
@@ -83,7 +89,9 @@ fin_combined as (
     ir.usd_inv_returns,
     ir.usd_steth_return,
     ir.usd_reth_return,
+    ir.usd_weeth_return,
     ir.usd_nxmty_return,
+    ir.usd_reusde_return,
     ir.usd_aave_net_return,
     ir.usd_aweth_return,
     ir.usd_debt_usdc_return,
@@ -136,7 +144,9 @@ select
     when 'Total ETH Earned' then coalesce(nullif(eth_inv_returns, 0), 1e-6)
     when 'stETH Return' then coalesce(nullif(eth_steth_return, 0), 1e-6)
     when 'rETH Return' then coalesce(nullif(eth_reth_return, 0), 1e-6)
+    when 'weETH Return' then coalesce(nullif(eth_weeth_return, 0), 1e-6)
     when 'Enzyme Vault Return' then coalesce(nullif(eth_nxmty_return, 0), 1e-6)
+    when 'reUSDe Return' then coalesce(nullif(eth_reusde_return, 0), 1e-6)
     when 'Aave Net Return' then coalesce(nullif(eth_aave_net_return, 0), 1e-6)
     when 'aEthWETH Return' then coalesce(nullif(eth_aweth_return, 0), 1e-6)
     when 'debtUSDC Return' then coalesce(nullif(eth_debt_usdc_return, 0), 1e-6)
@@ -159,7 +169,9 @@ select
     when 'Total ETH Earned' then coalesce(nullif(usd_inv_returns, 0), 1e-6)
     when 'stETH Return' then coalesce(nullif(usd_steth_return, 0), 1e-6)
     when 'rETH Return' then coalesce(nullif(usd_reth_return, 0), 1e-6)
+    when 'weETH Return' then coalesce(nullif(usd_weeth_return, 0), 1e-6)
     when 'Enzyme Vault Return' then coalesce(nullif(usd_nxmty_return, 0), 1e-6)
+    when 'reUSDe Return' then coalesce(nullif(usd_reusde_return, 0), 1e-6)
     when 'Aave Net Return' then coalesce(nullif(usd_aave_net_return, 0), 1e-6)
     when 'aEthWETH Return' then coalesce(nullif(usd_aweth_return, 0), 1e-6)
     when 'debtUSDC Return' then coalesce(nullif(usd_debt_usdc_return, 0), 1e-6)

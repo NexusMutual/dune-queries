@@ -99,12 +99,14 @@ transfer_totals as (
     sum(case when symbol = 'DAI' then amount end) as dai_total,
     sum(case when symbol = 'rETH' then amount end) as reth_total,
     sum(case when symbol = 'USDC' then amount end) as usdc_total,
-    sum(case when symbol = 'cbBTC' then amount end) as cbbtc_total
+    sum(case when symbol = 'cbBTC' then amount end) as cbbtc_total,
+    sum(case when symbol = 'weETH' then amount end) as weeth_total,
+    sum(case when symbol = 'reUSDe' then amount end) as reusde_total
   from transfer_combined
   group by 1
 ),
 
-cover_re_usdc_investment as (
+offchain_usdc_investment as (
   select
     block_time,
     block_date,
@@ -118,9 +120,24 @@ cover_re_usdc_investment as (
       investedUSDC / 1e6 as amount,
       evt_tx_hash as tx_hash,
       row_number() over (partition by date_trunc('day', evt_block_time) order by evt_block_time desc) as rn
-    from nexusmutual_ethereum.SafeTrackerNXMIS_evt_CoverReInvestmentUSDCUpdated
+    from (
+      select evt_block_time, investedUSDC, evt_tx_hash
+      from nexusmutual_ethereum.SafeTrackerNXMIS_evt_CoverReInvestmentUSDCUpdated
+      union all
+      select evt_block_time, investedUSDC, evt_tx_hash
+      from nexusmutual_ethereum.SafeTrackerNXMIS_evt_OffchainInvestmentUSDCUpdated -- renamed in the Dec-17-2026 upgrade
+    ) s
   ) t
   where t.rn = 1
+),
+
+safetracker_assets as (
+  -- AB multisig assets SafeTracker values on-chain; before this they were part of the off-chain figure
+  select
+    assetAddress as asset_address,
+    cast(date_trunc('day', min(evt_block_time)) as timestamp) as tracked_from_date
+  from nexusmutual_ethereum.SafeTrackerNXMIS_evt_AssetAdded
+  group by 1
 ),
 
 aave_current_market as (
@@ -258,6 +275,46 @@ daily_avg_cbbtc_prices as (
   group by 1
 ),
 
+daily_avg_weeth_prices as (
+  select
+    date_trunc('day', minute) as block_date,
+    avg(price) as price_usd
+  from prices.usd
+  where symbol = 'weETH'
+    and blockchain = 'ethereum'
+    and contract_address = 0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee
+    and minute >= timestamp '2026-12-17' -- Pool asset from Dec-17-2026
+  group by 1
+),
+
+daily_weeth_eth_prices as (
+  select
+    date_trunc('day', call_block_time) as block_date,
+    avg(output_0 / 1e18) as avg_weeth_eth_price
+  from etherfiwrappedeth_ethereum.WeETH_call_getRate
+  where call_block_time >= timestamp '2026-12-17'
+    and call_success
+  group by 1
+),
+
+reusde_nav as (
+  -- Re publishes NAV daily ~23:45 UTC; carry the latest forward until the next push
+  select
+    block_date,
+    lead(block_date, 1, date_add('day', 1, current_date)) over (order by block_date) as next_block_date,
+    nav
+  from (
+    select
+      cast(block_date as timestamp) as block_date,
+      max_by(cast(bytearray_to_uint256(bytearray_substring(data, 33, 32)) as double) / 1e18, block_time) as nav -- USDe per reUSDe
+    from ethereum.logs
+    where contract_address = 0x1262a408de54db9ae3fb3bb0e429c319fbee9915 -- Re reUSDe SharePriceCalculator
+      and topic0 = 0x4a1ac874d2c95dbf06e8751911760755154ef5c49e9ecfd9b5e71a11664a239c -- SharePriceSet(uint256,uint256)
+      and block_date >= date '2026-12-01'
+    group by 1
+  ) t
+),
+
 daily_reth_eth_prices as (
   select
     date_trunc('day', call_block_time) as block_date,
@@ -282,6 +339,12 @@ daily_running_totals as (
     sum(coalesce(tt.reth_total, 0)) over (order by ds.block_date) as reth_total,
     sum(coalesce(tt.usdc_total, 0)) over (order by ds.block_date) as usdc_total,
     sum(coalesce(tt.cbbtc_total, 0)) over (order by ds.block_date) as cbbtc_total,
+    sum(coalesce(tt.weeth_total, 0)) over (order by ds.block_date) as weeth_total,
+    if(
+      ds.block_date >= st_reusde.tracked_from_date,
+      sum(coalesce(tt.reusde_total, 0)) over (order by ds.block_date),
+      0
+    ) as reusde_total, -- inside the off-chain figure until SafeTracker tracked it
     coalesce(
       steth_rt.steth_total,
       lag(steth_rt.steth_total, 1) over (order by ds.block_date),
@@ -300,7 +363,7 @@ daily_running_totals as (
       lag(nxmty_rt.nxmty_in_eth_total, 2) over (order by ds.block_date),
       0
     ) as nxmty_eth_total,
-    coalesce(cre.amount, 0) as cover_re_usdc_total,
+    coalesce(cre.amount, 0) as offchain_usdc_total,
     coalesce(aave_s.supplied_amount, 0) as aave_collateral_weth_total,
     -1 * coalesce(aave_b.borrowed_amount, 0) as aave_debt_usdc_total
   from day_sequence ds
@@ -309,7 +372,8 @@ daily_running_totals as (
     left join nxmty_running_total nxmty_rt on ds.block_date = nxmty_rt.block_date
     left join aave_scaled_supplies aave_s on ds.block_date = aave_s.block_date
     left join aave_scaled_borrows aave_b on ds.block_date = aave_b.block_date
-    left join cover_re_usdc_investment cre on ds.block_date >= cre.block_date and ds.block_date < cre.next_block_date
+    left join offchain_usdc_investment cre on ds.block_date >= cre.block_date and ds.block_date < cre.next_block_date
+    left join safetracker_assets st_reusde on st_reusde.asset_address = 0xddc0f880ff6e4e22e4b74632fbb43ce4df6ccc5a -- reUSDe
 ),
 
 daily_running_totals_enriched as (
@@ -337,6 +401,10 @@ daily_running_totals_enriched as (
     coalesce(drt.reth_total, 0) as reth_total,
     coalesce(drt.reth_total * p_avg_reth.price_usd, 0) as avg_reth_usd_total,
     coalesce(drt.reth_total * p_reth_eth.avg_reth_eth_price, 0) as avg_reth_eth_total,
+    -- weETH
+    coalesce(drt.weeth_total, 0) as weeth_total,
+    coalesce(drt.weeth_total * p_avg_weeth.price_usd, 0) as avg_weeth_usd_total,
+    coalesce(drt.weeth_total * p_weeth_eth.avg_weeth_eth_price, 0) as avg_weeth_eth_total,
     -- USDC
     coalesce(drt.usdc_total, 0) as usdc_total,
     coalesce(drt.usdc_total * p_avg_usdc.price_usd, 0) as avg_usdc_usd_total,
@@ -345,10 +413,14 @@ daily_running_totals_enriched as (
     coalesce(drt.cbbtc_total, 0) as cbbtc_total,
     coalesce(drt.cbbtc_total * p_avg_cbbtc.price_usd, 0) as avg_cbbtc_usd_total,
     coalesce(drt.cbbtc_total * p_avg_cbbtc.price_usd / p_avg_eth.price_usd, 0) as avg_cbbtc_eth_total,
-    -- Cover Re USDC investment
-    coalesce(drt.cover_re_usdc_total, 0) as cover_re_usdc_total,
-    coalesce(drt.cover_re_usdc_total * p_avg_usdc.price_usd, 0) as avg_cover_re_usdc_usd_total,
-    coalesce(drt.cover_re_usdc_total * p_avg_usdc.price_usd / p_avg_eth.price_usd, 0) as avg_cover_re_usdc_eth_total,
+    -- reUSDe (AB multisig, valued at Re NAV, USDe ~ USDC)
+    coalesce(drt.reusde_total, 0) as reusde_total,
+    coalesce(drt.reusde_total * nav_reusde.nav * p_avg_usdc.price_usd, 0) as avg_reusde_usd_total,
+    coalesce(drt.reusde_total * nav_reusde.nav * p_avg_usdc.price_usd / p_avg_eth.price_usd, 0) as avg_reusde_eth_total,
+    -- Off-chain USDC investment (SafeTracker off-chain figure; Cover Re until Dec-18-2026)
+    coalesce(drt.offchain_usdc_total, 0) as offchain_usdc_total,
+    coalesce(drt.offchain_usdc_total * p_avg_usdc.price_usd, 0) as avg_offchain_usdc_usd_total,
+    coalesce(drt.offchain_usdc_total * p_avg_usdc.price_usd / p_avg_eth.price_usd, 0) as avg_offchain_usdc_eth_total,
     -- AAVE positions
     coalesce(if(drt.aave_collateral_weth_total > 0, drt.aave_collateral_weth_total, 0), 0) as aave_collateral_weth_total,
     coalesce(if(drt.aave_collateral_weth_total > 0, drt.aave_collateral_weth_total, 0) * p_avg_eth.price_usd, 0) as avg_aave_collateral_weth_usd_total,
@@ -362,6 +434,9 @@ daily_running_totals_enriched as (
     left join daily_avg_usdc_prices p_avg_usdc on drt.block_date = p_avg_usdc.block_date
     left join daily_avg_cbbtc_prices p_avg_cbbtc on drt.block_date = p_avg_cbbtc.block_date
     left join daily_reth_eth_prices p_reth_eth on drt.block_date = p_reth_eth.block_date
+    left join daily_avg_weeth_prices p_avg_weeth on drt.block_date = p_avg_weeth.block_date
+    left join daily_weeth_eth_prices p_weeth_eth on drt.block_date = p_weeth_eth.block_date
+    left join reusde_nav nav_reusde on drt.block_date >= nav_reusde.block_date and drt.block_date < nav_reusde.next_block_date
 )
 
 select
@@ -371,10 +446,10 @@ select
   avg_usdc_usd_price,
   avg_cbbtc_usd_price,
   -- Capital Pool totals
-  eth_total + nxmty_eth_total + steth_total + avg_dai_eth_total + avg_reth_eth_total + avg_usdc_eth_total + avg_cbbtc_eth_total
-    + avg_cover_re_usdc_eth_total + aave_collateral_weth_total + avg_aave_debt_usdc_eth_total as avg_capital_pool_eth_total,
-  avg_eth_usd_total + avg_nxmty_usd_total + avg_steth_usd_total + avg_dai_usd_total + avg_reth_usd_total + avg_usdc_usd_total + avg_cbbtc_usd_total
-    + avg_cover_re_usdc_usd_total + avg_aave_collateral_weth_usd_total + avg_aave_debt_usdc_usd_total as avg_capital_pool_usd_total,
+  eth_total + nxmty_eth_total + steth_total + avg_dai_eth_total + avg_reth_eth_total + avg_weeth_eth_total + avg_usdc_eth_total + avg_cbbtc_eth_total
+    + avg_reusde_eth_total + avg_offchain_usdc_eth_total + aave_collateral_weth_total + avg_aave_debt_usdc_eth_total as avg_capital_pool_eth_total,
+  avg_eth_usd_total + avg_nxmty_usd_total + avg_steth_usd_total + avg_dai_usd_total + avg_reth_usd_total + avg_weeth_usd_total + avg_usdc_usd_total + avg_cbbtc_usd_total
+    + avg_reusde_usd_total + avg_offchain_usdc_usd_total + avg_aave_collateral_weth_usd_total + avg_aave_debt_usdc_usd_total as avg_capital_pool_usd_total,
   -- ETH
   eth_total,
   avg_eth_usd_total,
@@ -393,6 +468,10 @@ select
   reth_total,
   avg_reth_usd_total,
   avg_reth_eth_total,
+  -- weETH
+  weeth_total,
+  avg_weeth_usd_total,
+  avg_weeth_eth_total,
   -- USDC
   usdc_total,
   avg_usdc_usd_total,
@@ -401,10 +480,14 @@ select
   cbbtc_total,
   avg_cbbtc_usd_total,
   avg_cbbtc_eth_total,
-  -- Cover Re USDC investment
-  cover_re_usdc_total,
-  avg_cover_re_usdc_usd_total,
-  avg_cover_re_usdc_eth_total,
+  -- reUSDe
+  reusde_total,
+  avg_reusde_usd_total,
+  avg_reusde_eth_total,
+  -- Off-chain USDC investment (SafeTracker off-chain figure; Cover Re until Dec-18-2026)
+  offchain_usdc_total,
+  avg_offchain_usdc_usd_total,
+  avg_offchain_usdc_eth_total,
   -- AAVE positions
   aave_collateral_weth_total,
   avg_aave_collateral_weth_usd_total,

@@ -16,6 +16,8 @@ capital_pool as (
     lag(eth_steth, 1) over (order by block_date) as eth_steth_prev,
     eth_reth,
     lag(eth_reth, 1) over (order by block_date) as eth_reth_prev,
+    eth_weeth,
+    lag(eth_weeth, 1) over (order by block_date) as eth_weeth_prev,
     eth_nxmty,
     lag(eth_nxmty, 1) over (order by block_date) as eth_nxmty_prev,
     eth_aweth,
@@ -26,20 +28,24 @@ capital_pool as (
     lag(eth_dai, 1) over (order by block_date) as eth_dai_prev,
     eth_usdc,
     lag(eth_usdc, 1) over (order by block_date) as eth_usdc_prev,
-    eth_cover_re,
-    lag(eth_cover_re, 1) over (order by block_date) as eth_cover_re_prev
+    eth_reusde,
+    lag(eth_reusde, 1) over (order by block_date) as eth_reusde_prev,
+    eth_offchain,
+    lag(eth_offchain, 1) over (order by block_date) as eth_offchain_prev
   from (
     select
       block_date,
       avg_capital_pool_eth_total as eth_capital_pool,
       steth_total as eth_steth,
       avg_reth_eth_total as eth_reth,
+      avg_weeth_eth_total as eth_weeth,
       nxmty_eth_total as eth_nxmty,
       aave_collateral_weth_total as eth_aweth,
       avg_aave_debt_usdc_eth_total as eth_debt_usdc,
       avg_dai_eth_total as eth_dai,
       avg_usdc_eth_total as eth_usdc,
-      avg_cover_re_usdc_eth_total as eth_cover_re,
+      avg_reusde_eth_total as eth_reusde,
+      avg_offchain_usdc_eth_total as eth_offchain,
       row_number() over (partition by date_trunc('month', block_date) order by block_date desc) as rn
     from query_4627588 -- Capital Pool - base root
   ) t
@@ -78,7 +84,8 @@ stables_fx_impact as (
     p.eth_usd_price_end,
     s.eth_dai_prev * p.eth_usd_price_start / p.eth_usd_price_end - s.eth_dai_prev as eth_dai_fx_change,
     s.eth_usdc_prev * p.eth_usd_price_start / p.eth_usd_price_end - s.eth_usdc_prev as eth_usdc_fx_change,
-    s.eth_cover_re_prev * p.eth_usd_price_start / p.eth_usd_price_end - s.eth_cover_re_prev as eth_cover_re_fx_change,
+    s.eth_reusde_prev * p.eth_usd_price_start / p.eth_usd_price_end - s.eth_reusde_prev as eth_reusde_fx_change,
+    s.eth_offchain_prev * p.eth_usd_price_start / p.eth_usd_price_end - s.eth_offchain_prev as eth_offchain_fx_change,
     s.eth_debt_usdc_prev * p.eth_usd_price_start / p.eth_usd_price_end - s.eth_debt_usdc_prev as eth_debt_usdc_fx_change
   from capital_pool s
     inner join prices_start_end p on s.block_month = p.block_month
@@ -115,8 +122,8 @@ steth_sales_agg as (
   select
     date_trunc('month', block_date) as block_month,
     sum(amount) as amount
-  --from query_4982562 -- capital pool transfers - base
-  from nexusmutual_ethereum.capital_pool_transfers
+  from query_4982562 -- capital pool transfers - base
+  --from nexusmutual_ethereum.capital_pool_transfers -- spell misses the Oct-2025 SwapOperator (0xcafea501...)
   where symbol = 'stETH'
     and from_address_type = 'swap operator'
     and to_address_type = 'external'
@@ -145,6 +152,61 @@ reth_sales_agg as (
   group by 1
 ),
 
+daily_weeth_eth_prices as (
+  select
+    date_trunc('day', call_block_time) as block_date,
+    avg(output_0 / 1e18) as avg_weeth_eth_price
+  from etherfiwrappedeth_ethereum.WeETH_call_getRate
+  where call_block_time >= timestamp '2026-12-17'
+    and call_success
+  group by 1
+),
+
+nxmty_redemptions_agg as (
+  -- Enzyme vault exit (Dec-2026): NXMTY redeemed for ETH and weETH, valued at the actual proceeds
+  select
+    date_trunc('month', s.evt_block_time) as block_month,
+    -1 * sum(
+      case
+        when s.toAsset = 0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee then cast(s.amountOut as double) / 1e18 -- ETH
+        when s.toAsset = 0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee then cast(s.amountOut as double) / 1e18 * w.avg_weeth_eth_price -- weETH
+      end
+    ) as amount
+  from nexusmutual_ethereum.swapoperator_evt_swapped s
+    left join daily_weeth_eth_prices w on date_trunc('day', s.evt_block_time) = w.block_date
+  where s.evt_block_time >= timestamp '2026-12-01'
+    and s.fromAsset = 0x27f23c710dd3d878fe9393d93465fed1302f2ebd -- NXMTY
+  group by 1
+),
+
+token_flows_agg as (
+  -- net units in/out per day valued at that day's price (reUSDe also enters when SafeTracker starts tracking it)
+  select
+    date_trunc('month', block_date) as block_month,
+    sum((weeth_total - weeth_total_prev) * weeth_eth_price) as eth_weeth_flow,
+    sum((reusde_total - reusde_total_prev) * reusde_eth_price) as eth_reusde_flow
+  from (
+    select
+      block_date,
+      weeth_total,
+      lag(weeth_total, 1, 0) over (order by block_date) as weeth_total_prev,
+      coalesce(
+        avg_weeth_eth_total / nullif(weeth_total, 0),
+        lag(avg_weeth_eth_total / nullif(weeth_total, 0), 1) over (order by block_date),
+        0
+      ) as weeth_eth_price,
+      reusde_total,
+      lag(reusde_total, 1, 0) over (order by block_date) as reusde_total_prev,
+      coalesce(
+        avg_reusde_eth_total / nullif(reusde_total, 0),
+        lag(avg_reusde_eth_total / nullif(reusde_total, 0), 1) over (order by block_date),
+        0
+      ) as reusde_eth_price
+    from query_4627588 -- Capital Pool - base root
+  ) t
+  group by 1
+),
+
 capital_pool_enriched as (
   select
     cp.block_month,
@@ -165,6 +227,9 @@ capital_pool_enriched as (
     cp.eth_reth,
     cp.eth_reth_prev,
     coalesce(r.amount, 0) as eth_reth_sale,
+    cp.eth_weeth,
+    cp.eth_weeth_prev,
+    coalesce(tf.eth_weeth_flow, 0) as eth_weeth_flow,
     cp.eth_nxmty
       - case
           when cp.block_month = timestamp '2024-04-01' then 181.45
@@ -174,6 +239,7 @@ capital_pool_enriched as (
       + coalesce(kr.eth_kiln_rewards, 0)
     as eth_nxmty,
     cp.eth_nxmty_prev,
+    coalesce(nr.amount, 0) as eth_nxmty_sale,
     cp.eth_aweth,
     cp.eth_aweth_prev,
     coalesce(aave_c.eth_aweth_deposit, 0) as eth_aweth_deposit,
@@ -183,11 +249,15 @@ capital_pool_enriched as (
     coalesce(aave_d.eth_debt_usdc_borrow, 0) as eth_debt_usdc_borrow,
     coalesce(aave_d.eth_debt_usdc_repay, 0) as eth_debt_usdc_repay,
     -- stablecoin denominated assets
+    cp.eth_reusde,
+    cp.eth_reusde_prev,
+    coalesce(tf.eth_reusde_flow, 0) as eth_reusde_flow,
     fx.eth_dai_fx_change,
     fx.eth_usdc_fx_change,
-    fx.eth_cover_re_fx_change,
+    fx.eth_reusde_fx_change,
+    fx.eth_offchain_fx_change,
     fx.eth_debt_usdc_fx_change,
-    fx.eth_dai_fx_change + fx.eth_usdc_fx_change + fx.eth_cover_re_fx_change + fx.eth_debt_usdc_fx_change as eth_fx_change
+    fx.eth_dai_fx_change + fx.eth_usdc_fx_change + fx.eth_reusde_fx_change + fx.eth_offchain_fx_change + fx.eth_debt_usdc_fx_change as eth_fx_change
   from capital_pool cp
     inner join stables_fx_impact fx on cp.block_month = fx.block_month
     left join aweth_collateral aave_c on cp.block_month = aave_c.block_month
@@ -195,6 +265,8 @@ capital_pool_enriched as (
     left join steth_sales_agg s on cp.block_month = s.block_month
     left join reth_sales_agg r on cp.block_month = r.block_month
     left join kiln_rewards kr on cp.block_month = kr.block_month
+    left join nxmty_redemptions_agg nr on cp.block_month = nr.block_month
+    left join token_flows_agg tf on cp.block_month = tf.block_month
 ),
 
 investment_returns as (
@@ -216,11 +288,18 @@ investment_returns as (
     eth_reth - eth_reth_sale - eth_reth_prev as eth_reth_return,
     coalesce((eth_reth - eth_reth_sale - eth_reth_prev) / nullif(eth_reth_prev, 0), 0) as eth_reth_pct,
     coalesce(power(1 + ((eth_reth - eth_reth_sale - eth_reth_prev) / nullif(eth_reth_prev, 0)), 12) - 1, 0) as eth_reth_apy,
+    eth_weeth,
+    eth_weeth_prev,
+    eth_weeth_flow,
+    eth_weeth - eth_weeth_flow - eth_weeth_prev as eth_weeth_return,
+    coalesce((eth_weeth - eth_weeth_flow - eth_weeth_prev) / nullif(eth_weeth_prev, 0), 0) as eth_weeth_pct,
+    coalesce(power(1 + ((eth_weeth - eth_weeth_flow - eth_weeth_prev) / nullif(eth_weeth_prev, 0)), 12) - 1, 0) as eth_weeth_apy,
     eth_nxmty,
     eth_nxmty_prev,
-    (eth_nxmty - eth_nxmty_prev) * (1-0.0015) as eth_nxmty_return, -- minus Enzyme fee
-    coalesce((eth_nxmty - eth_nxmty_prev) / nullif(eth_nxmty_prev, 0), 0) as eth_nxmty_pct,
-    coalesce(power(1 + ((eth_nxmty - eth_nxmty_prev) / nullif(eth_nxmty_prev, 0)), 12) - 1, 0) as eth_nxmty_apy,
+    eth_nxmty_sale,
+    (eth_nxmty - eth_nxmty_sale - eth_nxmty_prev) * (1-0.0015) as eth_nxmty_return, -- minus Enzyme fee
+    coalesce((eth_nxmty - eth_nxmty_sale - eth_nxmty_prev) / nullif(eth_nxmty_prev, 0), 0) as eth_nxmty_pct,
+    coalesce(power(1 + ((eth_nxmty - eth_nxmty_sale - eth_nxmty_prev) / nullif(eth_nxmty_prev, 0)), 12) - 1, 0) as eth_nxmty_apy,
     -- aave positions
     eth_aweth,
     eth_aweth_prev,
@@ -238,10 +317,18 @@ investment_returns as (
      / nullif(eth_debt_usdc_prev, 0), 0) as eth_debt_usdc_pct,
     coalesce(power(1 + ((eth_debt_usdc - (eth_debt_usdc_prev + eth_debt_usdc_fx_change + eth_debt_usdc_borrow + eth_debt_usdc_repay))
      / nullif(eth_debt_usdc_prev, 0)), 12) - 1, 0) as eth_debt_usdc_apy,
+    -- stablecoin denominated investments
+    eth_reusde,
+    eth_reusde_prev,
+    eth_reusde_flow,
+    eth_reusde - (eth_reusde_prev + eth_reusde_fx_change + eth_reusde_flow) as eth_reusde_return,
+    coalesce((eth_reusde - (eth_reusde_prev + eth_reusde_fx_change + eth_reusde_flow)) / nullif(eth_reusde_prev, 0), 0) as eth_reusde_pct,
+    coalesce(power(1 + ((eth_reusde - (eth_reusde_prev + eth_reusde_fx_change + eth_reusde_flow)) / nullif(eth_reusde_prev, 0)), 12) - 1, 0) as eth_reusde_apy,
     -- fx impact
     eth_dai_fx_change,
     eth_usdc_fx_change,
-    eth_cover_re_fx_change,
+    eth_reusde_fx_change,
+    eth_offchain_fx_change,
     eth_debt_usdc_fx_change,
     eth_fx_change
   from capital_pool_enriched
@@ -263,9 +350,18 @@ investment_returns_ext as (
     eth_reth_sale,
     eth_reth_return,
     eth_reth_apy,
+    eth_weeth,
+    eth_weeth_flow,
+    eth_weeth_return,
+    eth_weeth_apy,
     eth_nxmty,
+    eth_nxmty_sale,
     eth_nxmty_return,
     eth_nxmty_apy,
+    eth_reusde,
+    eth_reusde_flow,
+    eth_reusde_return,
+    eth_reusde_apy,
     -- aave positions
     eth_aweth,
     eth_aweth_deposit,
@@ -280,13 +376,14 @@ investment_returns_ext as (
     eth_aweth_return + eth_debt_usdc_return as eth_aave_net_return,
     coalesce(power(1 + ((eth_aweth_return + eth_debt_usdc_return) / nullif(eth_aweth_prev, 0)), 12) - 1, 0) as eth_aave_net_apy,
     -- total eth investment returns
-    eth_steth_return + eth_reth_return + eth_nxmty_return + (eth_aweth_return + eth_debt_usdc_return) as eth_inv_returns,
-    coalesce(power(1 + ((eth_steth_return + eth_reth_return + eth_nxmty_return + (eth_aweth_return + eth_debt_usdc_return))
+    eth_steth_return + eth_reth_return + eth_weeth_return + eth_nxmty_return + eth_reusde_return + (eth_aweth_return + eth_debt_usdc_return) as eth_inv_returns,
+    coalesce(power(1 + ((eth_steth_return + eth_reth_return + eth_weeth_return + eth_nxmty_return + eth_reusde_return + (eth_aweth_return + eth_debt_usdc_return))
     / nullif(((eth_capital_pool_prev + eth_capital_pool) / 2), 0)), 12) - 1, 0) as eth_inv_apy,
     -- fx impact
     eth_dai_fx_change,
     eth_usdc_fx_change,
-    eth_cover_re_fx_change,
+    eth_reusde_fx_change,
+    eth_offchain_fx_change,
     eth_debt_usdc_fx_change,
     eth_fx_change
   from investment_returns
@@ -311,9 +408,18 @@ select
   ir.eth_reth_sale,
   ir.eth_reth_return,
   ir.eth_reth_apy,
+  ir.eth_weeth,
+  ir.eth_weeth_flow,
+  ir.eth_weeth_return,
+  ir.eth_weeth_apy,
   ir.eth_nxmty,
+  ir.eth_nxmty_sale,
   ir.eth_nxmty_return,
   ir.eth_nxmty_apy,
+  ir.eth_reusde,
+  ir.eth_reusde_flow,
+  ir.eth_reusde_return,
+  ir.eth_reusde_apy,
   -- aave positions
   ir.eth_aweth,
   ir.eth_aweth_deposit,
@@ -333,7 +439,8 @@ select
   -- fx impact
   ir.eth_dai_fx_change,
   ir.eth_usdc_fx_change,
-  ir.eth_cover_re_fx_change,
+  ir.eth_reusde_fx_change,
+  ir.eth_offchain_fx_change,
   ir.eth_debt_usdc_fx_change,
   ir.eth_fx_change,
   -- === USD ===
@@ -350,9 +457,18 @@ select
   ir.eth_reth_sale * p.eth_usd_price_end as usd_reth_sale,
   ir.eth_reth_return * p.eth_usd_price_end as usd_reth_return,
   ir.eth_reth_apy as usd_reth_apy,
+  ir.eth_weeth * p.eth_usd_price_end as usd_weeth,
+  ir.eth_weeth_flow * p.eth_usd_price_end as usd_weeth_flow,
+  ir.eth_weeth_return * p.eth_usd_price_end as usd_weeth_return,
+  ir.eth_weeth_apy as usd_weeth_apy,
   ir.eth_nxmty * p.eth_usd_price_end as usd_nxmty,
+  ir.eth_nxmty_sale * p.eth_usd_price_end as usd_nxmty_sale,
   ir.eth_nxmty_return * p.eth_usd_price_end as usd_nxmty_return,
   ir.eth_nxmty_apy as usd_nxmty_apy,
+  ir.eth_reusde * p.eth_usd_price_end as usd_reusde,
+  ir.eth_reusde_flow * p.eth_usd_price_end as usd_reusde_flow,
+  ir.eth_reusde_return * p.eth_usd_price_end as usd_reusde_return,
+  ir.eth_reusde_apy as usd_reusde_apy,
   -- aave positions
   ir.eth_aweth * p.eth_usd_price_end as usd_aweth,
   ir.eth_aweth_deposit * p.eth_usd_price_end as usd_aweth_deposit,
@@ -372,7 +488,8 @@ select
   -- fx impact
   ir.eth_dai_fx_change * p.eth_usd_price_end as usd_dai_fx_change,
   ir.eth_usdc_fx_change * p.eth_usd_price_end as usd_usdc_fx_change,
-  ir.eth_cover_re_fx_change * p.eth_usd_price_end as usd_cover_re_fx_change,
+  ir.eth_reusde_fx_change * p.eth_usd_price_end as usd_reusde_fx_change,
+  ir.eth_offchain_fx_change * p.eth_usd_price_end as usd_offchain_fx_change,
   ir.eth_debt_usdc_fx_change * p.eth_usd_price_end as usd_debt_usdc_fx_change,
   ir.eth_fx_change * p.eth_usd_price_end as usd_fx_change
 from investment_returns_ext ir

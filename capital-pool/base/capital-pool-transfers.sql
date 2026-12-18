@@ -39,7 +39,7 @@ transfer_in as (
     inner join nexusmutual_contracts c_to on t."to" = c_to.protocol_contract_address
     left join nexusmutual_contracts c_from on t."from" = c_from.protocol_contract_address
   where t.block_time >= timestamp '2019-05-01'
-    and t.symbol in ('ETH', 'WETH', 'DAI', 'stETH', 'rETH', 'USDC', 'cbBTC')
+    and t.symbol in ('ETH', 'WETH', 'DAI', 'stETH', 'rETH', 'USDC', 'cbBTC', 'weETH', 'reUSDe')
     and t.contract_address in (
       0x89d24a6b4ccb1b6faa2625fe562bdd9a23260359, --DAI (SAI)
       0x6b175474e89094c44da98b954eedeac495271d0f, --DAI
@@ -48,7 +48,9 @@ transfer_in as (
       0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48, --USDC
       0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf, --cbBTC
       0xae78736cd615f374d3085123a210448e74fc6393, --rETH
-      0xae7ab96520de3a18e5e111b5eaab095312d7fe84  --stETH
+      0xae7ab96520de3a18e5e111b5eaab095312d7fe84, --stETH
+      0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee, --weETH (Pool asset from Dec-17-2026)
+      0xddc0f880ff6e4e22e4b74632fbb43ce4df6ccc5a  --reUSDe (held by AB multisig, tracked by SafeTracker from Dec-18-2026)
     )
 ),
 
@@ -71,7 +73,7 @@ transfer_out as (
     inner join nexusmutual_contracts c_from on t."from" = c_from.protocol_contract_address
     left join nexusmutual_contracts c_to on t."to" = c_to.protocol_contract_address
   where t.block_time >= timestamp '2019-05-01'
-    and t.symbol in ('ETH', 'WETH', 'DAI', 'stETH', 'rETH', 'USDC', 'cbBTC')
+    and t.symbol in ('ETH', 'WETH', 'DAI', 'stETH', 'rETH', 'USDC', 'cbBTC', 'weETH', 'reUSDe')
     and t.contract_address in (
       0x89d24a6b4ccb1b6faa2625fe562bdd9a23260359, --DAI (SAI)
       0x6b175474e89094c44da98b954eedeac495271d0f, --DAI
@@ -80,7 +82,9 @@ transfer_out as (
       0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48, --USDC
       0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf, --cbBTC
       0xae78736cd615f374d3085123a210448e74fc6393, --rETH
-      0xae7ab96520de3a18e5e111b5eaab095312d7fe84  --stETH
+      0xae7ab96520de3a18e5e111b5eaab095312d7fe84, --stETH
+      0xcd5fe23c85820f7b72d0926fc9b05b43e359b7ee, --weETH (Pool asset from Dec-17-2026)
+      0xddc0f880ff6e4e22e4b74632fbb43ce4df6ccc5a  --reUSDe (held by AB multisig, tracked by SafeTracker from Dec-18-2026)
     )
 ),
 

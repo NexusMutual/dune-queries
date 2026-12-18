@@ -25,6 +25,10 @@ select
   reth_total,
   avg_reth_usd_total,
   avg_reth_eth_total,
+  -- weETH
+  weeth_total,
+  avg_weeth_usd_total,
+  avg_weeth_eth_total,
   -- USDC
   usdc_total,
   avg_usdc_usd_total,
@@ -33,10 +37,14 @@ select
   cbbtc_total,
   avg_cbbtc_usd_total,
   avg_cbbtc_eth_total,
-  -- Cover Re USDC investment
-  cover_re_usdc_total,
-  avg_cover_re_usdc_usd_total,
-  avg_cover_re_usdc_eth_total,
+  -- reUSDe
+  reusde_total,
+  avg_reusde_usd_total,
+  avg_reusde_eth_total,
+  -- Off-chain USDC investment (SafeTracker off-chain figure; Cover Re until Dec-18-2026)
+  offchain_usdc_total,
+  avg_offchain_usdc_usd_total,
+  avg_offchain_usdc_eth_total,
   -- AAVE positions
   aave_collateral_weth_total,
   avg_aave_collateral_weth_usd_total,
